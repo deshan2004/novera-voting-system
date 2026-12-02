@@ -7,23 +7,8 @@ interface JudgeProfile {
   code: string;
 }
 
-const DEFAULT_MASTER_PASSCODES = ['novera2026', 'admin2026', 'master2026'];
-const DEFAULT_STAGE_PASSCODES = ['stage2026', 'stage', 'noverastage'];
-const DEFAULT_JUDGE_SHARED_PASSCODES = ['judge2026', 'novera'];
-
-const DEFAULT_JUDGES: JudgeProfile[] = [
-  { id: 'judge_mayuri', name: 'Judge Mayuri', title: "Official Runway Judge · NOVERA '26", code: 'mayuri' },
-  { id: 'judge_kalpani', name: 'Judge Kalpani', title: "Official Runway Judge · NOVERA '26", code: 'kalpani' },
-  { id: 'judge_piyumi', name: 'Judge Piyumi', title: "Official Runway Judge · NOVERA '26", code: 'piyumi' },
-  { id: 'judge_kalwani', name: 'Judge Kalwani', title: "Official Runway Judge · NOVERA '26", code: 'kalwani' },
-  { id: 'judge_devdunu', name: 'Judge Devdunu', title: "Official Runway Judge · NOVERA '26", code: 'devdunu' },
-  { id: 'judge_erusha', name: 'Judge Erusha', title: "Official Runway Judge · NOVERA '26", code: 'erusha' },
-  { id: 'judge_sachith', name: 'Judge Sachith', title: "Official Runway Judge · NOVERA '26", code: 'sachith' },
-  { id: 'judge_dulmi', name: 'Judge Dulmi', title: "Official Runway Judge · NOVERA '26", code: 'dulmi' },
-];
-
-function parsePasscodeList(envValue: string | undefined, fallback: string[]): string[] {
-  if (!envValue || !envValue.trim()) return fallback;
+function parsePasscodeList(envValue: string | undefined): string[] {
+  if (!envValue || !envValue.trim()) return [];
   return envValue
     .split(',')
     .map((item) => item.trim().toLowerCase())
@@ -32,17 +17,13 @@ function parsePasscodeList(envValue: string | undefined, fallback: string[]): st
 
 function getJudgesFromEnv(): JudgeProfile[] {
   const rawJson = process.env.JUDGE_PASSCODES_JSON;
-  if (rawJson && rawJson.trim()) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
-    } catch {
-      // Fallback to default server roster if JSON env is malformed
-    }
+  if (!rawJson || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
-  return DEFAULT_JUDGES;
 }
 
 export async function POST(request: NextRequest) {
@@ -60,14 +41,15 @@ export async function POST(request: NextRequest) {
     }
 
     if (portal === 'admin') {
-      const masterCodes = parsePasscodeList(
-        process.env.ADMIN_MASTER_PASSCODES,
-        DEFAULT_MASTER_PASSCODES
-      );
-      const stageCodes = parsePasscodeList(
-        process.env.ADMIN_STAGE_PASSCODES,
-        DEFAULT_STAGE_PASSCODES
-      );
+      const masterCodes = parsePasscodeList(process.env.ADMIN_MASTER_PASSCODES);
+      const stageCodes = parsePasscodeList(process.env.ADMIN_STAGE_PASSCODES);
+
+      if (masterCodes.length === 0 && stageCodes.length === 0) {
+        return NextResponse.json(
+          { authenticated: false, message: 'Admin authentication is not configured on the server.' },
+          { status: 500 }
+        );
+      }
 
       if (masterCodes.includes(cleanPass)) {
         return NextResponse.json({ authenticated: true, role: 'master' });
@@ -87,10 +69,14 @@ export async function POST(request: NextRequest) {
 
     if (portal === 'judge') {
       const judges = getJudgesFromEnv();
-      const sharedCodes = parsePasscodeList(
-        process.env.JUDGE_SHARED_PASSCODES,
-        DEFAULT_JUDGE_SHARED_PASSCODES
-      );
+      const sharedCodes = parsePasscodeList(process.env.JUDGE_SHARED_PASSCODES);
+
+      if (judges.length === 0 && sharedCodes.length === 0) {
+        return NextResponse.json(
+          { authenticated: false, message: 'Judge authentication is not configured on the server.' },
+          { status: 500 }
+        );
+      }
 
       const matchedJudge = judges.find(
         (j) =>
@@ -99,7 +85,11 @@ export async function POST(request: NextRequest) {
       );
 
       const resolvedJudge =
-        matchedJudge || (sharedCodes.includes(cleanPass) ? judges[0] : null);
+        matchedJudge || (sharedCodes.includes(cleanPass) ? judges[0] || {
+          id: 'judge_guest',
+          name: 'Official Judge',
+          title: "Official Runway Judge · NOVERA '26",
+        } : null);
 
       if (resolvedJudge) {
         return NextResponse.json({
