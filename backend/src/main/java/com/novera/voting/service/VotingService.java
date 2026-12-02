@@ -1,11 +1,18 @@
 package com.novera.voting.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novera.voting.model.Candidate;
 import com.novera.voting.model.VoteResponse;
 import com.novera.voting.model.VoteSubmission;
 import com.novera.voting.model.VoterStatus;
+import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,13 +20,84 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class VotingService {
 
+    private static final Logger log = LoggerFactory.getLogger(VotingService.class);
+
     private final Map<String, Candidate> candidates = new ConcurrentHashMap<>();
     private final Map<String, VoterStatus> voterRegistry = new ConcurrentHashMap<>();
     private final FirebaseService firebaseService;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final Object snapshotLock = new Object();
+
+    @Value("${novera.persistence.backup-file:data/voting-backup.json}")
+    private String backupFilePath;
 
     public VotingService(FirebaseService firebaseService) {
         this.firebaseService = firebaseService;
         initSeedCandidates();
+    }
+
+    @PostConstruct
+    public void hydratePersistentState() {
+        loadSnapshotFromDisk();
+
+        if (firebaseService.isInitialized()) {
+            Map<String, Integer> cloudVotes = firebaseService.loadCandidateVotesFromFirestore();
+            cloudVotes.forEach((id, count) -> {
+                Candidate c = candidates.get(id);
+                if (c != null && count > c.getVotes()) {
+                    c.setVotes(count);
+                }
+            });
+
+            Map<String, VoterStatus> cloudVoters = firebaseService.loadVoterRegistryFromFirestore();
+            cloudVoters.forEach(voterRegistry::putIfAbsent);
+            saveSnapshotToDisk();
+        }
+    }
+
+    private static class PersistentSnapshot {
+        public Map<String, Integer> candidateVotes = new HashMap<>();
+        public Map<String, VoterStatus> voters = new HashMap<>();
+    }
+
+    private void loadSnapshotFromDisk() {
+        File file = new File(backupFilePath);
+        if (!file.exists()) return;
+        try {
+            PersistentSnapshot snapshot = objectMapper.readValue(file, PersistentSnapshot.class);
+            if (snapshot.candidateVotes != null) {
+                snapshot.candidateVotes.forEach((id, votes) -> {
+                    Candidate c = candidates.get(id);
+                    if (c != null && votes != null) {
+                        c.setVotes(votes);
+                    }
+                });
+            }
+            if (snapshot.voters != null) {
+                voterRegistry.putAll(snapshot.voters);
+            }
+            log.info("Loaded persistent voting snapshot from {} ({} voters).", backupFilePath, voterRegistry.size());
+        } catch (IOException e) {
+            log.warn("Could not read persistent snapshot {}: {}", backupFilePath, e.getMessage());
+        }
+    }
+
+    private void saveSnapshotToDisk() {
+        synchronized (snapshotLock) {
+            try {
+                File file = new File(backupFilePath);
+                File parent = file.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs();
+                }
+                PersistentSnapshot snapshot = new PersistentSnapshot();
+                candidates.forEach((id, c) -> snapshot.candidateVotes.put(id, c.getVotes()));
+                snapshot.voters.putAll(voterRegistry);
+                objectMapper.writerWithDefaultPrettyPrinter().writeValue(file, snapshot);
+            } catch (IOException e) {
+                log.error("Failed to write persistent snapshot {}: {}", backupFilePath, e.getMessage());
+            }
+        }
     }
 
     private void initSeedCandidates() {
@@ -186,6 +264,7 @@ public class VotingService {
             }
 
             status.setVotedAt(System.currentTimeMillis());
+            saveSnapshotToDisk();
             CompletableFuture.runAsync(() -> firebaseService.syncVoterStatus(status));
 
             return new VoteResponse(true, "Your vote has been verified and recorded on the NOVERA '26 ledger.", status);
@@ -197,6 +276,7 @@ public class VotingService {
             c.setVotes(0);
         }
         voterRegistry.clear();
+        saveSnapshotToDisk();
         firebaseService.resetAllInFirestore();
     }
 }

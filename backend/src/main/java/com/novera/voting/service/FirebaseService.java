@@ -1,9 +1,12 @@
 package com.novera.voting.service;
 
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.firestore.DocumentReference;
+import com.google.cloud.firestore.Firestore;
+import com.google.cloud.firestore.QueryDocumentSnapshot;
+import com.google.cloud.firestore.WriteBatch;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
-import com.google.cloud.firestore.Firestore;
 import com.google.firebase.cloud.FirestoreClient;
 import com.novera.voting.model.VoterStatus;
 import jakarta.annotation.PostConstruct;
@@ -14,12 +17,14 @@ import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @Service
 public class FirebaseService {
 
     private static final Logger log = LoggerFactory.getLogger(FirebaseService.class);
+    private static final int FIRESTORE_BATCH_LIMIT = 450;
 
     @Value("${firebase.config.path:}")
     private String firebaseConfigPath;
@@ -31,7 +36,7 @@ public class FirebaseService {
     public void init() {
         try {
             if (FirebaseApp.getApps().isEmpty()) {
-                InputStream serviceAccount = null;
+                InputStream serviceAccount;
                 if (firebaseConfigPath != null && !firebaseConfigPath.trim().isEmpty()) {
                     serviceAccount = getClass().getClassLoader().getResourceAsStream(firebaseConfigPath.replace("classpath:", ""));
                 } else {
@@ -47,14 +52,14 @@ public class FirebaseService {
                     this.initialized = true;
                     log.info("Firebase Admin SDK successfully initialized for NOVERA '26 Voting System.");
                 } else {
-                    log.info("No serviceAccountKey.json found. Spring Boot running with in-memory thread-safe state (ready for Firebase credentials).");
+                    log.info("No serviceAccountKey.json found. Spring Boot running with persistent file snapshot state.");
                 }
             } else {
                 this.firestore = FirestoreClient.getFirestore();
                 this.initialized = true;
             }
         } catch (Exception e) {
-            log.warn("Firebase initialization skipped: {}. Operating in high-performance local mode.", e.getMessage());
+            log.warn("Firebase initialization skipped: {}. Operating with local snapshot persistence.", e.getMessage());
         }
     }
 
@@ -84,10 +89,87 @@ public class FirebaseService {
         }
     }
 
+    public Map<String, Integer> loadCandidateVotesFromFirestore() {
+        Map<String, Integer> votesMap = new HashMap<>();
+        if (!initialized || firestore == null) return votesMap;
+        try {
+            List<QueryDocumentSnapshot> docs = firestore.collection("candidates").get().get().getDocuments();
+            for (QueryDocumentSnapshot doc : docs) {
+                Long votes = doc.getLong("votes");
+                if (votes != null) {
+                    votesMap.put(doc.getId(), votes.intValue());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Could not hydrate candidate votes from Firestore: {}", e.getMessage());
+        }
+        return votesMap;
+    }
+
+    public Map<String, VoterStatus> loadVoterRegistryFromFirestore() {
+        Map<String, VoterStatus> registry = new HashMap<>();
+        if (!initialized || firestore == null) return registry;
+        try {
+            List<QueryDocumentSnapshot> docs = firestore.collection("voters").get().get().getDocuments();
+            for (QueryDocumentSnapshot doc : docs) {
+                VoterStatus status = new VoterStatus(doc.getId());
+                status.setHasVotedBoy(Boolean.TRUE.equals(doc.getBoolean("hasVotedBoy")));
+                status.setHasVotedGirl(Boolean.TRUE.equals(doc.getBoolean("hasVotedGirl")));
+                status.setBoyVotedFor(doc.getString("boyVotedFor"));
+                status.setGirlVotedFor(doc.getString("girlVotedFor"));
+                Long votedAt = doc.getLong("votedAt");
+                if (votedAt != null) {
+                    status.setVotedAt(votedAt);
+                }
+                registry.put(doc.getId(), status);
+            }
+        } catch (Exception e) {
+            log.warn("Could not hydrate voter registry from Firestore: {}", e.getMessage());
+        }
+        return registry;
+    }
+
     public void resetAllInFirestore() {
         if (!initialized || firestore == null) return;
         try {
-            log.info("Resetting Firestore voting collections.");
+            // Reset all candidate vote counts to 0 in batches
+            List<QueryDocumentSnapshot> candidateDocs = firestore.collection("candidates").get().get().getDocuments();
+            WriteBatch batch = firestore.batch();
+            int opCount = 0;
+
+            for (QueryDocumentSnapshot doc : candidateDocs) {
+                DocumentReference ref = doc.getReference();
+                batch.update(ref, "votes", 0);
+                opCount++;
+                if (opCount >= FIRESTORE_BATCH_LIMIT) {
+                    batch.commit().get();
+                    batch = firestore.batch();
+                    opCount = 0;
+                }
+            }
+            if (opCount > 0) {
+                batch.commit().get();
+            }
+
+            // Delete all voter records in batches
+            List<QueryDocumentSnapshot> voterDocs = firestore.collection("voters").get().get().getDocuments();
+            batch = firestore.batch();
+            opCount = 0;
+            for (QueryDocumentSnapshot doc : voterDocs) {
+                batch.delete(doc.getReference());
+                opCount++;
+                if (opCount >= FIRESTORE_BATCH_LIMIT) {
+                    batch.commit().get();
+                    batch = firestore.batch();
+                    opCount = 0;
+                }
+            }
+            if (opCount > 0) {
+                batch.commit().get();
+            }
+
+            log.info("Successfully reset {} candidate tallies and deleted {} voter records in Firestore.",
+                    candidateDocs.size(), voterDocs.size());
         } catch (Exception e) {
             log.error("Error resetting Firestore: {}", e.getMessage());
         }
@@ -97,4 +179,3 @@ public class FirebaseService {
         return initialized;
     }
 }
-

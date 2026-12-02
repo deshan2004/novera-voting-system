@@ -42,3 +42,6 @@ Thumbs.db
 *.sw?
 *.tsbuildinfo
 
+
+# Persistent Backend Snapshot Data
+data/
