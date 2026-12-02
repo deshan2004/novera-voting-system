@@ -42,14 +42,14 @@ import RunwayStageBackground from '@/app/components/RunwayStageBackground';
 import { playLuxuryChime } from '@/lib/audio';
 
 const OFFICIAL_JUDGES = [
-  { id: 'judge_mayuri', name: 'Judge Mayuri', title: "Official Runway Judge · NOVERA '26", code: 'mayuri' },
-  { id: 'judge_kalpani', name: 'Judge Kalpani', title: "Official Runway Judge · NOVERA '26", code: 'kalpani' },
-  { id: 'judge_piyumi', name: 'Judge Piyumi', title: "Official Runway Judge · NOVERA '26", code: 'piyumi' },
-  { id: 'judge_kalwani', name: 'Judge Kalwani', title: "Official Runway Judge · NOVERA '26", code: 'kalwani' },
-  { id: 'judge_devdunu', name: 'Judge Devdunu', title: "Official Runway Judge · NOVERA '26", code: 'devdunu' },
-  { id: 'judge_erusha', name: 'Judge Erusha', title: "Official Runway Judge · NOVERA '26", code: 'erusha' },
-  { id: 'judge_sachith', name: 'Judge Sachith', title: "Official Runway Judge · NOVERA '26", code: 'sachith' },
-  { id: 'judge_dulmi', name: 'Judge Dulmi', title: "Official Runway Judge · NOVERA '26", code: 'dulmi' },
+  { id: 'judge_mayuri', name: 'Judge Mayuri', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_kalpani', name: 'Judge Kalpani', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_piyumi', name: 'Judge Piyumi', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_kalwani', name: 'Judge Kalwani', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_devdunu', name: 'Judge Devdunu', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_erusha', name: 'Judge Erusha', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_sachith', name: 'Judge Sachith', title: "Official Runway Judge · NOVERA '26" },
+  { id: 'judge_dulmi', name: 'Judge Dulmi', title: "Official Runway Judge · NOVERA '26" },
 ];
 
 export default function JudgePortalPage() {
@@ -140,42 +140,49 @@ export default function JudgePortalPage() {
     };
   }, [scoringCandidate]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const inputClean = passcode.trim().toLowerCase();
+    setPasscodeError('');
 
-    const matchedJudge = OFFICIAL_JUDGES.find(
-      (j) => j.code.toLowerCase() === inputClean || j.name.toLowerCase().includes(inputClean)
-    );
-
-    const judgeToLogin = matchedJudge || (inputClean === 'judge2026' || inputClean === 'novera' ? OFFICIAL_JUDGES[0] : null);
-
-    if (judgeToLogin) {
-      playLuxuryChime();
-      setPasscodeError('');
-      setSelectedJudgeId(judgeToLogin.id);
-      sessionStorage.setItem('novera_judge_auth', 'true');
-      sessionStorage.setItem('novera_judge_id', judgeToLogin.id);
-      localStorage.setItem('novera_active_judge', JSON.stringify(judgeToLogin));
-
-      // Trigger high-prestige welcome and authentication transition sequence
-      setWelcomeAnimation({
-        judgeName: judgeToLogin.name,
-        judgeTitle: judgeToLogin.title,
-        step: 1,
+    try {
+      const res = await fetch('/api/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ portal: 'judge', passcode }),
       });
 
-      // Step 2: Welcome Speech & Briefing after 600ms
-      setTimeout(() => {
-        setWelcomeAnimation((cur) => (cur ? { ...cur, step: 2 } : null));
-      }, 600);
+      const data = await res.json();
 
-      // Step 3: Complete Telemetry Calibration after 1400ms (Ready for judge to start)
-      setTimeout(() => {
-        setWelcomeAnimation((cur) => (cur ? { ...cur, step: 3 } : null));
-      }, 1400);
-    } else {
-      setPasscodeError('Invalid Judge Passcode. Please enter your authorized name.');
+      if (res.ok && data.authenticated && data.judge) {
+        const judgeToLogin = data.judge;
+        playLuxuryChime();
+        setPasscodeError('');
+        setSelectedJudgeId(judgeToLogin.id);
+        sessionStorage.setItem('novera_judge_auth', 'true');
+        sessionStorage.setItem('novera_judge_id', judgeToLogin.id);
+        localStorage.setItem('novera_active_judge', JSON.stringify(judgeToLogin));
+
+        // Trigger high-prestige welcome and authentication transition sequence
+        setWelcomeAnimation({
+          judgeName: judgeToLogin.name,
+          judgeTitle: judgeToLogin.title,
+          step: 1,
+        });
+
+        // Step 2: Welcome Speech & Briefing after 600ms
+        setTimeout(() => {
+          setWelcomeAnimation((cur) => (cur ? { ...cur, step: 2 } : null));
+        }, 600);
+
+        // Step 3: Complete Telemetry Calibration after 1400ms (Ready for judge to start)
+        setTimeout(() => {
+          setWelcomeAnimation((cur) => (cur ? { ...cur, step: 3 } : null));
+        }, 1400);
+      } else {
+        setPasscodeError(data.message || 'Invalid Judge Passcode. Please enter your authorized name.');
+      }
+    } catch {
+      setPasscodeError('Unable to verify passcode right now. Please try again.');
     }
   };
 

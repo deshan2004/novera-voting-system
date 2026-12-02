@@ -72,9 +72,6 @@ import VotingCountdownOverlay from '@/app/components/VotingCountdownOverlay';
 
 export type AdminRole = 'master' | 'stage';
 
-const MASTER_PASSCODES = ['novera2026', 'admin2026', 'master2026'];
-const STAGE_PASSCODES = ['stage2026', 'stage', 'noverastage'];
-
 const OFFICIAL_JUDGE_ROSTER = [
   { id: 'judge_mayuri', name: 'Mayuri', title: "Official Runway Judge · NOVERA '26" },
   { id: 'judge_kalpani', name: 'Kalpani', title: "Official Runway Judge · NOVERA '26" },
@@ -361,26 +358,32 @@ export default function AdminLeaderboardPage() {
     }
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPass = passcode.trim().toLowerCase();
+    setPasscodeError('');
 
-    if (MASTER_PASSCODES.includes(cleanPass)) {
-      setIsAuthenticated(true);
-      setAdminRole('master');
-      setAdminMode('vault'); // Directly opens the score vault
-      sessionStorage.setItem('novera_admin_auth', 'true');
-      sessionStorage.setItem('novera_admin_role', 'master');
-      setPasscodeError('');
-    } else if (STAGE_PASSCODES.includes(cleanPass)) {
-      setIsAuthenticated(true);
-      setAdminRole('stage');
-      setAdminMode('stage'); // Stage role is locked to Stage Launchpad
-      sessionStorage.setItem('novera_admin_auth', 'true');
-      sessionStorage.setItem('novera_admin_role', 'stage');
-      setPasscodeError('');
-    } else {
-      setPasscodeError('Invalid Passcode. Please enter your authorized access code.');
+    try {
+      const res = await fetch('/api/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ portal: 'admin', passcode }),
+      });
+
+      const data = await res.json();
+
+      if (res.ok && data.authenticated) {
+        const role: AdminRole = data.role === 'master' ? 'master' : 'stage';
+        setIsAuthenticated(true);
+        setAdminRole(role);
+        setAdminMode(role === 'master' ? 'vault' : 'stage');
+        sessionStorage.setItem('novera_admin_auth', 'true');
+        sessionStorage.setItem('novera_admin_role', role);
+        setPasscodeError('');
+      } else {
+        setPasscodeError(data.message || 'Invalid Passcode. Please enter your authorized access code.');
+      }
+    } catch {
+      setPasscodeError('Unable to verify passcode right now. Please try again.');
     }
   };
 
